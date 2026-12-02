@@ -1,0 +1,50 @@
+name: Verify application
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies and reconcile lockfile in the runner
+        run: npm install --no-audit --no-fund
+      - name: Report lockfile changes required for a clean install
+        if: always()
+        run: git diff --stat -- package-lock.json && git diff -- package-lock.json
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Check authentication invariant
+        run: |
+          npm run dev > /tmp/three-fingers-dev.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8080/__app-env > /dev/null; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              cat /tmp/three-fingers-dev.log
+              exit 1
+            fi
+            sleep 2
+          done
+          if ! curl --silent --fail http://127.0.0.1:8080/__app-env > /dev/null; then
+            cat /tmp/three-fingers-dev.log
+            echo "Dev server did not expose /__app-env in time."
+            exit 1
+          fi
+          npm run check:auth
+      - name: Run automated tests
+        run: npm test
